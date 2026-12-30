@@ -1,0 +1,10 @@
+# Fill these in to add a competition panel. Leave title blank to hide it.
+# Example:
+#   title: Gluttony Respect Comp
+#   end: 2027-01-31
+#   1: PlayerName 12,345
+title:
+end:
+1:
+2:
+3:
