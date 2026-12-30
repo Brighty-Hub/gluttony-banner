@@ -1,10 +1,8 @@
-# Fill these in to add a competition panel. Leave title blank to hide it.
-# Example:
-#   title: Gluttony Respect Comp
-#   end: 2027-01-31
-#   1: PlayerName 12,345
-title:
-end:
-1:
-2:
-3:
+# Competition panel. Edit, commit, and the banner redraws. Blank title hides it.
+# Put the score last on each line. end is YYYY-MM-DD.
+title: December 2026 respect
+end: 2026-12-31
+asof: 30 Dec, 15:13
+1: Kiz_Toxinious 1,580.15
+2: BlazingSapphire 1,425.27
+3: Rayhaannnate 1,305.06

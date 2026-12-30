@@ -9,7 +9,8 @@ from PIL import Image, ImageDraw, ImageFont
 FACTION_ID = 8315
 HERE = Path(__file__).resolve().parent
 W = 750
-GOLD, CREAM, MUTED, RED = "#f0c15a", "#f7ead2", "#c2a58f", "#a3201d"
+BG, PANEL, STEEL = "#0b090a", "#151112", "#6f6769"
+WHITE, GREY, RED, CRIMSON = "#f4f0f0", "#a59c9e", "#e0262f", "#5a0c14"
 
 def fetch():
     key = os.environ.get("TORN_KEY", "").strip()
@@ -30,7 +31,7 @@ def demo():
                       "best_chain": 2500, "rank": {"name": "Gold", "division": 2}}, "members": m}
 
 def read_comp():
-    """comp.txt lines: title / end / 1 / 2 / 3. Lines starting with # are ignored."""
+    """comp.txt lines: title / end / asof / 1 / 2 / 3. Lines starting with # are ignored."""
     out, path = {}, HERE / "comp.txt"
     if path.exists():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -40,61 +41,89 @@ def read_comp():
                     out[k.strip().lower()] = v.strip()
     return out
 
-def font(size, weight=700):
-    f = ImageFont.truetype(str(HERE / "Cinzel.ttf"), size)
-    f.set_variation_by_axes([weight])
-    return f
+def font(size, display=False):
+    return ImageFont.truetype(str(HERE / ("NewRocker.ttf" if display else "BarlowCondensed.ttf")), size)
 
-def fit(d, text, size, width, weight=700):
-    while size > 9 and d.textlength(text, font=font(size, weight)) > width:
+def fit(d, text, size, width, display=False):
+    while size > 9 and d.textlength(text, font=font(size, display)) > width:
         size -= 1
-    return font(size, weight)
+    return font(size, display)
+
+def chamfer(x0, y0, x1, y1, c):
+    """Rectangle with cut corners, like the frames in the faction artwork."""
+    return [(x0 + c, y0), (x1 - c, y0), (x1, y0 + c), (x1, y1 - c),
+            (x1 - c, y1), (x0 + c, y1), (x0, y1 - c), (x0, y0 + c)]
+
+def fade(img, box, left, right):
+    """Horizontal colour fade."""
+    x0, y0, x1, y1 = box
+    mask = Image.linear_gradient("L").rotate(90).resize((x1 - x0, y1 - y0))
+    img.paste(Image.composite(Image.new("RGB", mask.size, right), Image.new("RGB", mask.size, left), mask), (x0, y0))
 
 def draw(data, comp, now):
     b, members = data["basic"], data["members"]
     status = [m["last_action"]["status"] for m in members]
-    online, idle = status.count("Online"), status.count("Idle")
+    active = status.count("Online") + status.count("Idle")
+    places = [(n, comp[n]) for n in "123" if comp.get(n)]
     has_comp = bool(comp.get("title"))
-    H = 268 if has_comp else 176
-    img = Image.new("RGB", (W, H))
+    head = Image.open(HERE / "header.jpg").convert("RGB")
+    top = head.height
+    H = top + 114 + (50 + 46 * len(places) if has_comp else 0) + 16
+    img = Image.new("RGB", (W, H), BG)
+    img.paste(head, (0, 0))
     d = ImageDraw.Draw(img)
-    for y in range(H):
-        t = y / H
-        d.line([(0, y), (W, y)], fill=(int(58 - 38 * t), int(12 - 4 * t), int(14 - 4 * t)))
-    d.rectangle([3, 3, W - 4, H - 4], outline=RED, width=2)
-    d.rectangle([8, 8, W - 9, H - 9], outline="#6b4a1e")
-
-    d.text((W / 2, 40), b["name"], font=fit(d, b["name"], 38, W - 60, 900), fill=GOLD, anchor="mm")
+    d.line([(0, top), (W, top)], fill=CRIMSON, width=2)
 
     rank = b.get("rank") or {}
     div = {1: " I", 2: " II", 3: " III"}.get(rank.get("division"), "")
     stats = [("Respect", f"{b['respect']:,}"), ("Rank", f"{rank.get('name', 'Unranked')}{div}"),
-             ("Members", f"{b['members']}/{b['capacity']}"), ("Active", str(online + idle)),
+             ("Members", f"{b['members']}/{b['capacity']}"), ("Active now", str(active)),
              ("Best chain", f"{b['best_chain']:,}")]
-    col = (W - 40) / len(stats)
+    gap, left = 8, 16
+    cw = (W - 2 * left - gap * (len(stats) - 1)) / len(stats)
+    y = top + 14
     for i, (label, value) in enumerate(stats):
-        x = 20 + col * (i + .5)
-        if i:
-            d.line([(20 + col * i, 78), (20 + col * i, 134)], fill="#6b4a1e")
-        d.text((x, 94), value, font=fit(d, value, 25, col - 14), fill=CREAM, anchor="mm")
-        d.text((x, 124), label, font=font(14, 600), fill=MUTED, anchor="mm")
+        x = left + i * (cw + gap)
+        d.polygon(chamfer(x, y, x + cw, y + 70, 9), fill=PANEL, outline=STEEL)
+        d.line([(x + 12, y + 69), (x + cw - 12, y + 69)], fill=RED, width=2)
+        d.text((x + cw / 2, y + 27), value, font=fit(d, value, 32, cw - 16), fill=WHITE, anchor="mm")
+        d.text((x + cw / 2, y + 54), label, font=font(17), fill=GREY, anchor="mm")
+    y += 84
 
     if has_comp:
-        d.rectangle([20, 146, W - 21, 236], fill="#2a0b0c", outline=RED)
-        head = comp["title"]
+        note = ""
         if comp.get("end"):
-            left = (date.fromisoformat(comp["end"]) - now.date()).days
-            head += ": " + ("finished" if left < 0 else "final day" if left == 0 else
-                            f"{left} day{'s' if left != 1 else ''} left")
-        d.text((W / 2, 168), head, font=fit(d, head, 20, W - 70), fill=GOLD, anchor="mm")
-        places = [(n, comp[k]) for n, k in (("1st", "1"), ("2nd", "2"), ("3rd", "3")) if comp.get(k)]
-        cw = (W - 50) / max(1, len(places))
-        for i, (n, who) in enumerate(places):
-            x = 25 + cw * (i + .5)
-            d.text((x, 195), n, font=font(13, 600), fill=MUTED, anchor="mm")
-            d.text((x, 217), who, font=fit(d, who, 18, cw - 16), fill=CREAM, anchor="mm")
+            days = (date.fromisoformat(comp["end"]) - now.date()).days
+            note = "Finished" if days < 0 else "Final day" if days == 0 else f"{days} day{'s' if days != 1 else ''} left"
+        d.line([(left, y), (W - left, y)], fill=CRIMSON)
+        nw = d.textlength(note, font=font(24))
+        tf = fit(d, comp["title"], 30, W - 2 * left - nw - 30, True)
+        d.text((left + 7, y + 26), comp["title"], font=tf, fill=RED, anchor="lm")
+        d.text((left + 5, y + 24), comp["title"], font=tf, fill=WHITE, anchor="lm")
+        d.text((W - left - 5, y + 25), note, font=font(24), fill=RED, anchor="rm")
+        y += 48
+        for n, entry in places:
+            name, _, score = entry.rpartition(" ")
+            if not name or not any(c.isdigit() for c in score):
+                name, score = entry, ""
+            fade(img, (left, y, W - left, y + 42), CRIMSON, PANEL)
+            d.text((left + 26, y + 20), n, font=font(30, True), fill=RED, anchor="mm")
+            sw = d.textlength(score, font=font(30))
+            d.text((left + 58, y + 20), name, font=fit(d, name, 28, W - 2 * left - sw - 90), fill=WHITE, anchor="lm")
+            d.text((W - left - 12, y + 20), score, font=font(30), fill=WHITE, anchor="rm")
+            y += 46
 
-    d.text((W / 2, H - 22), f"Updated {now:%d %b %H:%M} TCT", font=font(12, 600), fill=MUTED, anchor="mm")
+    foot = f"Stats updated {now.day} {now:%b, %H:%M} Torn time"
+    if has_comp and comp.get("asof"):
+        foot += f"   |   Standings as of {comp['asof']}"
+    d.text((W / 2, H - 20), foot, font=font(16), fill=GREY, anchor="mm")
+
+    # Cut the outer corners and add the steel frame
+    mask = Image.new("L", (W, H), 0)
+    edge = chamfer(0, 0, W - 1, H - 1, 16)
+    ImageDraw.Draw(mask).polygon(edge, fill=255)
+    d.line(edge + edge[:2], fill=STEEL, width=3)
+    img.putalpha(mask)
     return img
 
 if __name__ == "__main__":
