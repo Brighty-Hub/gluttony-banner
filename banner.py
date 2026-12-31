@@ -1,13 +1,14 @@
 """Draws the 7DS*: Gluttony live banner. Needs TORN_KEY (a PUBLIC access key) in the environment.
    python banner.py          fetch live data and write site/banner.png
    python banner.py --demo   draw made-up data, no key needed"""
-import html, json, os, sys, time, urllib.error, urllib.parse, urllib.request
+import html, json, os, random, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 FACTION_ID = 8315
 MIN_AVG_HITS = 16      # "more than 15 hits" to qualify for best average
+BONUS_VALUE = 10       # what a chain milestone hit counts for in the war awards
 MIN_CHAIN = 100        # ignore smaller chains in the last-five list
 WEEKS = 10
 HERE = Path(__file__).resolve().parent
@@ -24,8 +25,15 @@ def api(path, **params):
         sys.exit("TORN_KEY is missing. Add it as a repository secret (see README).")
     url = f"https://api.torn.com/v2/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
     req = urllib.request.Request(url, headers={"Authorization": f"ApiKey {key}", "User-Agent": "gluttony-banner"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        data = json.load(r)
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                data = json.load(r)
+            break
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(5)
     if "error" in data:
         raise RuntimeError(f"Torn API error on {path}: {data['error']}")
     time.sleep(0.3)
@@ -64,31 +72,30 @@ def sides(war):
     return us, them
 
 def get_awards(war, chains):
-    """Top performers from the war report, plus assists from the chains run during the war."""
-    us, _ = sides(api(f"faction/{war['id']}/rankedwarreport")["rankedwarreport"])
-    members = [m for m in us["members"] if m["attacks"] > 0]
+    """Top performers from the war report, with chain milestone hits counted as BONUS_VALUE."""
+    if chains is None:
+        raise RuntimeError("chain list unavailable, so milestone hits can't be corrected")
+    us, them = sides(api(f"faction/{war['id']}/rankedwarreport")["rankedwarreport"])
+    enemies = {m["id"] for m in them["members"]}
+    extra = {}
+    for c in chains:
+        # The first milestone (10 hits) is worth 10 anyway, so shorter chains need no correction.
+        if c["chain"] < 25 or c["start"] >= war["end"] or c["end"] <= war["start"]:
+            continue
+        for b in api(f"faction/{c['id']}/chainreport")["chainreport"]["bonuses"]:
+            if b["defender_id"] in enemies:      # milestones on outsiders never counted for the war
+                extra[b["attacker_id"]] = extra.get(b["attacker_id"], 0) + b["respect"] - BONUS_VALUE
+    members = [dict(m, score=max(0, m["score"] - extra.get(m["id"], 0))) for m in us["members"] if m["attacks"] > 0]
     awards = []
     if members:
         m = max(members, key=lambda m: m["score"])
-        awards.append(("Top scorer", m["name"], f"{m['score']:,.0f} score"))
+        awards.append(("Last war: top scorer", m["name"], f"{m['score']:,.0f} score"))
         regular = [m for m in members if m["attacks"] >= MIN_AVG_HITS]
         if regular:
             m = max(regular, key=lambda m: m["score"] / m["attacks"])
-            awards.append(("Best average", m["name"], f"{m['score'] / m['attacks']:.2f} per hit"))
+            awards.append(("Last war: best average", m["name"], f"{m['score'] / m['attacks']:.2f} per hit"))
         m = max(members, key=lambda m: m["attacks"])
-        awards.append(("Most hits", m["name"], f"{m['attacks']:,} hits"))
-
-    def assists():
-        names, total = {m["id"]: m["name"] for m in us["members"]}, {}
-        during = [c for c in chains if c["start"] < war["end"] and c["end"] > war["start"]]
-        for c in during[:60]:
-            for a in api(f"faction/{c['id']}/chainreport")["chainreport"]["attackers"]:
-                total[a["id"]] = total.get(a["id"], 0) + a["attacks"]["assists"]
-        total = {i: n for i, n in total.items() if n and i in names}
-        if total:
-            best = max(total, key=total.get)
-            awards.append(("Most assists", names[best], f"{total[best]:,} assist{'s' if total[best] != 1 else ''}"))
-    optional("assists", assists, None)
+        awards.append(("Last war: most hits", m["name"], f"{m['attacks']:,} hits"))
     return awards
 
 def load_history():
@@ -134,7 +141,7 @@ def fetch(now):
     data["past"] = sorted((w for w in wars if w.get("end") and w["end"] <= ts), key=lambda w: -w["end"])[:5]
     chains = optional("chains", lambda: get_chains(ts), None)
     data["chains"] = chains or []
-    data["awards"] = optional("war awards", lambda: get_awards(data["past"][0], data["chains"]), []) if data["past"] else []
+    data["awards"] = optional("war awards", lambda: get_awards(data["past"][0], chains), []) if data["past"] else []
     data["history"] = load_history()
     weeks = weekly(data["chains"], data["history"], core["basic"]["respect"], ts)
     data["weeks"] = weeks if chains is not None else []
@@ -160,8 +167,8 @@ def demo(now):
     return {"basic": {"respect": 1146677, "members": 69, "capacity": 100, "best_chain": 11928,
                       "rank": {"name": "Silver", "division": 3}}, "members": [], "hof": 1234,
             "war": live if {"--live", "--matched"} & set(sys.argv) else None, "past": past, "chains": chains,
-            "awards": [("Top scorer", "SamplePlayer", "1,204 score"), ("Best average", "Another_Name", "9.87 per hit"),
-                       ("Most hits", "SamplePlayer", "171 hits"), ("Most assists", "HelpfulPerson", "38 assists")],
+            "awards": [("Last war: top scorer", "SamplePlayer", "1,204 score"), ("Last war: best average", "Another_Name", "9.87 per hit"),
+                       ("Last war: most hits", "SamplePlayer", "171 hits")],
             "history": hist, "weeks": weekly(chains, hist, 1146677, ts)}
 
 def read_comp():
@@ -248,6 +255,75 @@ def war_row(d, img, y, war, now_ts):
     d.text((W / 2, y + 48), lower, font=font(17), fill=GREY, anchor="mm")
     return y + 74
 
+def smooth(pts, steps=24):
+    """Curve through every point that never overshoots the real values (monotone cubic)."""
+    n = len(pts)
+    dx = pts[1][0] - pts[0][0]
+    k = [(pts[i + 1][1] - pts[i][1]) / dx for i in range(n - 1)]
+    m = [k[0]] + [0 if k[i - 1] * k[i] <= 0 else 2 * k[i - 1] * k[i] / (k[i - 1] + k[i]) for i in range(1, n - 1)] + [k[-1]]
+    out = []
+    for i in range(n - 1):
+        (x0, y0), (_, y1) = pts[i], pts[i + 1]
+        for j in range(steps):
+            t = j / steps
+            out.append((x0 + t * dx, (2 * t**3 - 3 * t**2 + 1) * y0 + (t**3 - 2 * t**2 + t) * dx * m[i]
+                        + (3 * t**2 - 2 * t**3) * y1 + (t**3 - t**2) * dx * m[i + 1]))
+    return out + [pts[-1]]
+
+def ridge(img, y, weeks):
+    """Weekly respect as a glowing ridge line with embers. Drawn at 2x, then shrunk for clean edges."""
+    S, h, tall = 2, 196, 134
+    w = W - 2 * LEFT
+    cw, base = w / len(weeks), h - 30
+    peak = max(max(v for _, v, _ in weeks), 1)
+    pts = [((i + .5) * cw, base - 4 - (tall - 4) * max(v, 0) / peak) for i, (_, v, _) in enumerate(weeks)]
+    line = [(0, pts[0][1])] + smooth(pts) + [(w, pts[-1][1])]
+    big = [(x * S, yy * S) for x, yy in line]
+    size = (w * S, h * S)
+
+    # Fill under the line: bright at the crest, fading to black at the base
+    shape = Image.new("L", size, 0)
+    ImageDraw.Draw(shape).polygon(big + [(w * S, base * S), (0, base * S)], fill=255)
+    ramp = Image.new("L", (1, h * S), 0)
+    for r in range(h * S):
+        ramp.putpixel((0, r), int(max(0, min(1, (base * S - r) / (tall * S))) ** .7 * 200) + 30)
+    layer = Image.new("RGB", size, BG)
+    g = ImageDraw.Draw(layer)
+    for q in range(1, 4):
+        gy = int((base - tall * q / 4) * S)
+        g.line([(0, gy), (w * S, gy)], fill="#241517", width=S)
+    layer.paste(Image.new("RGB", size, "#b3121f"), (0, 0), ImageChops.multiply(shape, ramp.resize(size)))
+
+    # Glow, line and embers
+    glow = Image.new("RGB", size, "black")
+    q = ImageDraw.Draw(glow)
+    q.line(big, fill="#ff2a2a", width=9 * S, joint="curve")
+    rng = random.Random(7)
+    for _ in range(70):
+        x, floor = rng.choice(line)
+        ex, ey, rad = x + rng.uniform(-20, 20), floor - rng.random() ** 2 * 60, rng.uniform(.6, 1.7)
+        if 0 < ex < w and ey > 2:
+            q.ellipse([(ex - rad) * S, (ey - rad) * S, (ex + rad) * S, (ey + rad) * S], fill="#ff7a3c")
+    layer = ImageChops.add(layer, glow.filter(ImageFilter.GaussianBlur(9 * S)))
+    layer = ImageChops.add(layer, ImageChops.multiply(glow.filter(ImageFilter.GaussianBlur(S)), Image.new("RGB", size, "#8a8a8a")))
+    g = ImageDraw.Draw(layer)
+    g.line(big, fill="#ffb3a6", width=int(1.5 * S), joint="curve")
+    g.line([(0, base * S), (w * S, base * S)], fill=STEEL, width=S)
+    for (px, py), (_, _, total) in zip(pts, weeks):
+        r = 6 * S
+        px, py = px * S, py * S
+        g.polygon([(px, py - r), (px + r, py), (px, py + r), (px - r, py)], fill=WHITE if total else BG, outline=WHITE, width=S + 1)
+    img.paste(layer.resize((w, h), Image.LANCZOS), (LEFT, int(y)))
+
+    d = ImageDraw.Draw(img)
+    top = max(range(len(weeks)), key=lambda i: weeks[i][1])
+    for i, ((px, py), (wk, v, _)) in enumerate(zip(pts, weeks)):
+        d.text((LEFT + px, y + py - 19), short(v), font=font(24 if i == top else 19), fill=WHITE, anchor="mm",
+               stroke_width=2, stroke_fill=BG)
+        label = "This week" if i == len(weeks) - 1 else f"{wk.day} {wk:%b}"
+        d.text((LEFT + px, y + base + 15), label, font=font(16), fill=GREY, anchor="mm")
+    return y + h + 4
+
 def draw(data, comp, now):
     b, now_ts = data["basic"], int(now.timestamp())
     head = Image.open(HERE / "header.jpg").convert("RGB")
@@ -289,17 +365,17 @@ def draw(data, comp, now):
         y += 8
 
     war, past = data["war"], data["past"]
-    if war or past:
+    if war:
+        y = heading(d, y, "Next war" if war["start"] > now_ts else "At war", "")
+        y = war_row(d, img, y, war, now_ts)
+    if past:
         form = "  ".join("W" if w["winner"] == FACTION_ID else "L" for w in reversed(past))
-        title = ("Next war" if war["start"] > now_ts else "At war") if war else "Last war"
-        y = heading(d, y, title, f"Recent form  {form}" if form else "")
-        y = war_row(d, img, y, war or past[0], now_ts)
+        y = heading(d, y, "Last war", f"Recent form  {form}")
+        y = war_row(d, img, y, past[0], now_ts)
         if data["awards"]:
-            if war:
-                d.text((W / 2, y + 4), f"Last war's best, against {html.unescape(sides(past[0])[1]['name'])}",
-                       font=font(18), fill=GREY, anchor="mm")
-                y += 20
-            y = cards(d, y, data["awards"], h=84, big=25)
+            y = cards(d, y, data["awards"], h=84, big=27)
+            d.text((W / 2, y - 2), f"Chain milestone hits count as {BONUS_VALUE}", font=font(16), fill=GREY, anchor="mm")
+            y += 14
 
     chains = [c for c in data["chains"] if c["chain"] >= MIN_CHAIN][:5]
     if chains:
@@ -309,19 +385,10 @@ def draw(data, comp, now):
     weeks = data["weeks"]
     if weeks and any(v for _, v, _ in weeks):
         full = [t for _, _, t in weeks]
-        note = "All sources" if all(full) else "Bright: all sources   Dark: chains only" if any(full) else "From chains"
+        note = "All sources" if all(full) else "Solid: all sources   Hollow: chains only" if any(full) else "From chains"
         y = heading(d, y, "Weekly respect", note)
-        h, base = 110, y + 134
-        cw, peak = (W - 2 * LEFT) / len(weeks), max(max(v for _, v, _ in weeks), 1)
-        for i, (wk, v, total) in enumerate(weeks):
-            x = LEFT + i * cw
-            tall = max(2, round(h * max(v, 0) / peak))
-            d.rectangle([x + 9, base - tall, x + cw - 9, base], fill=RED if total else "#8a1a24")
-            d.text((x + cw / 2, base - tall - 12), short(v), font=font(18), fill=WHITE, anchor="mm")
-            label = "This week" if i == len(weeks) - 1 else f"{wk.day} {wk:%b}"
-            d.text((x + cw / 2, base + 14), label, font=font(16), fill=GREY, anchor="mm")
-        d.line([(LEFT, base), (W - LEFT, base)], fill=STEEL)
-        y = base + 34
+        y = ridge(img, y, weeks)
+        d = ImageDraw.Draw(img)
 
     d.text((W / 2, y + 6), f"Updated {when(now_ts)} Torn time", font=font(16), fill=GREY, anchor="mm")
     H = int(y + 28)
