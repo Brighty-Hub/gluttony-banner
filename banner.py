@@ -8,9 +8,8 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 FACTION_ID = 8315
 MIN_AVG_HITS = 16      # "more than 15 hits" to qualify for best average
-BONUS_VALUE = 10       # what a chain milestone hit counts for in the war awards
 MIN_CHAIN = 100        # ignore smaller chains in the last-five list
-WEEKS = 10
+WEEKS = 9
 HERE = Path(__file__).resolve().parent
 W, LEFT = 750, 16
 BG, PANEL, STEEL = "#0b090a", "#151112", "#6f6769"
@@ -71,21 +70,10 @@ def sides(war):
     them = next(f for f in war["factions"] if f["id"] != FACTION_ID)
     return us, them
 
-def get_awards(war, chains):
-    """Top performers from the war report, with chain milestone hits counted as BONUS_VALUE."""
-    if chains is None:
-        raise RuntimeError("chain list unavailable, so milestone hits can't be corrected")
-    us, them = sides(api(f"faction/{war['id']}/rankedwarreport")["rankedwarreport"])
-    enemies = {m["id"] for m in them["members"]}
-    extra = {}
-    for c in chains:
-        # The first milestone (10 hits) is worth 10 anyway, so shorter chains need no correction.
-        if c["chain"] < 25 or c["start"] >= war["end"] or c["end"] <= war["start"]:
-            continue
-        for b in api(f"faction/{c['id']}/chainreport")["chainreport"]["bonuses"]:
-            if b["defender_id"] in enemies:      # milestones on outsiders never counted for the war
-                extra[b["attacker_id"]] = extra.get(b["attacker_id"], 0) + b["respect"] - BONUS_VALUE
-    members = [dict(m, score=max(0, m["score"] - extra.get(m["id"], 0))) for m in us["members"] if m["attacks"] > 0]
+def get_awards(war):
+    """Top performers, using the scores in Torn's own war report (milestone hits included)."""
+    us, _ = sides(api(f"faction/{war['id']}/rankedwarreport")["rankedwarreport"])
+    members = [m for m in us["members"] if m["attacks"] > 0]
     awards = []
     if members:
         m = max(members, key=lambda m: m["score"])
@@ -112,7 +100,7 @@ def load_history():
         raise   # stop here rather than overwrite good history
 
 def weekly(chains, history, respect, now_ts):
-    """Ten weeks, oldest first: (monday, respect, is_full_total)."""
+    """The last WEEKS weeks, oldest first: (monday, respect, is_full_total)."""
     this = monday(now_ts)
     if now_ts - midnight(this) < 12 * 3600:
         history.setdefault(this.isoformat(), respect)
@@ -141,7 +129,7 @@ def fetch(now):
     data["past"] = sorted((w for w in wars if w.get("end") and w["end"] <= ts), key=lambda w: -w["end"])[:5]
     chains = optional("chains", lambda: get_chains(ts), None)
     data["chains"] = chains or []
-    data["awards"] = optional("war awards", lambda: get_awards(data["past"][0], chains), []) if data["past"] else []
+    data["awards"] = optional("war awards", lambda: get_awards(data["past"][0]), []) if data["past"] else []
     data["history"] = load_history()
     weeks = weekly(data["chains"], data["history"], core["basic"]["respect"], ts)
     data["weeks"] = weeks if chains is not None else []
@@ -374,8 +362,6 @@ def draw(data, comp, now):
         y = war_row(d, img, y, past[0], now_ts)
         if data["awards"]:
             y = cards(d, y, data["awards"], h=84, big=27)
-            d.text((W / 2, y - 2), f"Chain milestone hits count as {BONUS_VALUE}", font=font(16), fill=GREY, anchor="mm")
-            y += 14
 
     chains = [c for c in data["chains"] if c["chain"] >= MIN_CHAIN][:5]
     if chains:
