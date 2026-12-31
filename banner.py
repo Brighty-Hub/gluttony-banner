@@ -70,20 +70,36 @@ def sides(war):
     them = next(f for f in war["factions"] if f["id"] != FACTION_ID)
     return us, them
 
-def get_awards(war):
-    """Top performers, using the scores in Torn's own war report (milestone hits included)."""
-    us, _ = sides(api(f"faction/{war['id']}/rankedwarreport")["rankedwarreport"])
+def get_awards(war, chains):
+    """Last war's cards. Scores are Torn's own, except best average, which leaves milestone hits out."""
+    us, them = sides(api(f"faction/{war['id']}/rankedwarreport")["rankedwarreport"])
     members = [m for m in us["members"] if m["attacks"] > 0]
-    awards = []
-    if members:
-        m = max(members, key=lambda m: m["score"])
-        awards.append(("Last war: top scorer", m["name"], f"{m['score']:,.0f} score"))
-        regular = [m for m in members if m["attacks"] >= MIN_AVG_HITS]
-        if regular:
-            m = max(regular, key=lambda m: m["score"] / m["attacks"])
-            awards.append(("Last war: best average", m["name"], f"{m['score'] / m['attacks']:.2f} per hit"))
-        m = max(members, key=lambda m: m["attacks"])
-        awards.append(("Last war: most hits", m["name"], f"{m['attacks']:,} hits"))
+    if not members:
+        return []
+    top = max(members, key=lambda m: m["score"])
+    busy = max(members, key=lambda m: m["attacks"])
+    awards = [("Last war: top scorer", top["name"], f"{top['score']:,.0f} score"),
+              ("Last war: most hits", busy["name"], f"{busy['attacks']:,} hits"),
+              ("Last war: turnout", f"{len(members)} members", f"{sum(m['attacks'] for m in members):,} war hits")]
+
+    def best_average():
+        if chains is None:
+            raise RuntimeError("chain list unavailable, so milestone hits can't be removed")
+        enemies = {m["id"] for m in them["members"]}
+        respect, hits = {}, {}
+        for c in chains:
+            if c["start"] >= war["end"] or c["end"] <= war["start"]:
+                continue
+            for b in api(f"faction/{c['id']}/chainreport")["chainreport"]["bonuses"]:
+                if b["defender_id"] in enemies:      # milestones on outsiders never counted for the war
+                    respect[b["attacker_id"]] = respect.get(b["attacker_id"], 0) + b["respect"]
+                    hits[b["attacker_id"]] = hits.get(b["attacker_id"], 0) + 1
+        clean = [(max(0, m["score"] - respect.get(m["id"], 0)), m["attacks"] - hits.get(m["id"], 0), m["name"]) for m in members]
+        clean = [(score / n, name) for score, n, name in clean if n >= MIN_AVG_HITS]
+        if clean:
+            avg, name = max(clean)
+            awards.insert(1, ("Last war: best average", name, f"{avg:.2f} per hit, no milestones"))
+    optional("best average", best_average, None)
     return awards
 
 def load_history():
@@ -129,7 +145,7 @@ def fetch(now):
     data["past"] = sorted((w for w in wars if w.get("end") and w["end"] <= ts), key=lambda w: -w["end"])[:5]
     chains = optional("chains", lambda: get_chains(ts), None)
     data["chains"] = chains or []
-    data["awards"] = optional("war awards", lambda: get_awards(data["past"][0]), []) if data["past"] else []
+    data["awards"] = optional("war awards", lambda: get_awards(data["past"][0], chains), []) if data["past"] else []
     data["history"] = load_history()
     weeks = weekly(data["chains"], data["history"], core["basic"]["respect"], ts)
     data["weeks"] = weeks if chains is not None else []
@@ -155,8 +171,9 @@ def demo(now):
     return {"basic": {"respect": 1146677, "members": 69, "capacity": 100, "best_chain": 11928,
                       "rank": {"name": "Silver", "division": 3}}, "members": [], "hof": 1234,
             "war": live if {"--live", "--matched"} & set(sys.argv) else None, "past": past, "chains": chains,
-            "awards": [("Last war: top scorer", "SamplePlayer", "1,204 score"), ("Last war: best average", "Another_Name", "9.87 per hit"),
-                       ("Last war: most hits", "SamplePlayer", "171 hits")],
+            "awards": [("Last war: top scorer", "SamplePlayer", "1,204 score"), ("Last war: best average", "Another_Name", "11.70 per hit, no milestones"),
+                       ("Last war: most hits", "SamplePlayer", "171 hits"),
+                       ("Last war: turnout", "42 members", "1,204 war hits")],
             "history": hist, "weeks": weekly(chains, hist, 1146677, ts)}
 
 def read_comp():
