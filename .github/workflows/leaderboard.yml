@@ -1,0 +1,46 @@
+name: Update leaderboard
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+concurrency:
+  group: leaderboard
+  cancel-in-progress: false
+jobs:
+  leaderboard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "playwright>=1.49,<2"
+      - name: Fetch earlier leaderboards
+        run: |
+          mkdir -p boards
+          rc=0
+          git ls-remote --exit-code --heads origin boards > /dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git fetch --depth 1 origin boards
+            git archive FETCH_HEAD | tar -x -C boards
+          elif [ "$rc" -ne 2 ]; then
+            exit 1
+          fi
+      - run: python leaderboard.py
+        env:
+          TORN_FACTION_KEY: ${{ secrets.TORN_FACTION_KEY }}
+      - name: Save to the boards branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd boards
+          git init -q -b boards
+          git add -A
+          git -c user.name=gluttony-bot -c user.email=actions@users.noreply.github.com commit -qm "Leaderboard update"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" boards
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run banner.yml --ref main
