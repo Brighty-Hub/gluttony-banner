@@ -1,7 +1,7 @@
 """Draws the 7DS*: Gluttony live banner. Needs TORN_KEY (a PUBLIC access key) in the environment.
    python banner.py          fetch live data and write site/banner.png
    python banner.py --demo   draw made-up data, no key needed"""
-import html, json, os, random, sys, time, urllib.error, urllib.parse, urllib.request
+import html, json, os, random, shutil, sys, time, urllib.error, urllib.parse, urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
@@ -411,5 +411,7 @@ if __name__ == "__main__":
     out = HERE / "site"
     out.mkdir(exist_ok=True)
     draw(data, read_comp(), now).save(out / "banner.png", optimize=True)
+    for art in HERE.glob("race-*.jpg"):       # artwork for the forum post
+        shutil.copy(art, out)
     (out / "history.json").write_text(json.dumps(data["history"], indent=1))
     print("Wrote site/banner.png and site/history.json")
