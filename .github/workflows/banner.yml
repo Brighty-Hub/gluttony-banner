@@ -25,6 +25,19 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install "pillow>=11,<14"
+      - name: Add the leaderboards
+        run: |
+          mkdir -p site
+          rc=0
+          git ls-remote --exit-code --heads origin boards > /dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
+            git fetch --depth 1 origin boards
+            git archive FETCH_HEAD | tar -x -C site
+            if [ -f site/comp.txt ]; then mv site/comp.txt comp.txt; fi
+            rm -f site/winners-*.txt
+          elif [ "$rc" -ne 2 ]; then
+            exit 1
+          fi
       - run: python banner.py
         env:
           TORN_KEY: ${{ secrets.TORN_KEY }}
