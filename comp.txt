@@ -1,0 +1,6 @@
+title: December 2026 respect
+end: 2026-12-31
+asof: 1 Jan, 14:20
+1: Kiz_Toxinious 1,583.57
+2: BlazingSapphire 1,441.58
+3: Grippler 1,351.21
